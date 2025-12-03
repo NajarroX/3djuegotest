@@ -228,6 +228,29 @@
             border-radius: 3px;
         }
         
+        .attack-indicator {
+            position: absolute;
+            width: 100px;
+            height: 100px;
+            border-radius: 50%;
+            background: radial-gradient(circle, rgba(255,0,0,0.5) 0%, rgba(255,0,0,0) 70%);
+            pointer-events: none;
+            z-index: 5;
+            display: none;
+        }
+        
+        #score-display {
+            position: absolute;
+            top: 10px;
+            right: 320px;
+            background-color: rgba(0, 0, 0, 0.7);
+            padding: 10px 15px;
+            border-radius: 5px;
+            font-size: 18px;
+            font-weight: bold;
+            color: #FFD700;
+        }
+        
         @media (max-width: 768px) {
             .mobile-btn {
                 width: 60px;
@@ -253,6 +276,12 @@
             #config-panel {
                 max-width: 250px;
             }
+            
+            #score-display {
+                right: 270px;
+                font-size: 16px;
+                padding: 8px 12px;
+            }
         }
     </style>
 </head>
@@ -260,11 +289,18 @@
     <div id="game-container">
         <canvas id="game-canvas"></canvas>
         
+        <!-- Indicador de ataque -->
+        <div id="attack-indicator" class="attack-indicator"></div>
+        
         <div id="ui-overlay">
             <div id="hud">
                 <div>Salud: <span id="health">100</span></div>
                 <div>Interactuar: <span id="interact-target">Ninguno</span></div>
                 <div>Modo: <span id="control-mode">Teclado</span></div>
+            </div>
+            
+            <div id="score-display">
+                Puntaje: <span id="score">0</span>
             </div>
             
             <div id="config-panel">
@@ -336,9 +372,14 @@
                 height: 2
             },
             world: {
-                size: 50,
-                gridSize: 5,
+                size: 100,  // DUPLICADO: de 50 a 100
+                gridSize: 10, // Ajustado para mantener proporción
                 interactiveDistance: 3
+            },
+            game: {
+                attackRange: 3,
+                attackCooldown: 500, // ms
+                collectiblePoints: 10
             },
             paths: {
                 models: "modelos/",
@@ -358,6 +399,8 @@
         let scene, camera, renderer;
         let player, ground;
         let interactiveObjects = [];
+        let obstacles = []; // Cubos cafés que se pueden destruir
+        let collectibles = []; // Elementos para recolectar
         let keys = {};
         let isMobile = false;
         let joystickActive = false;
@@ -366,6 +409,8 @@
         let isJumping = false;
         let currentDialog = null;
         let animationId = null;
+        let canAttack = true;
+        let score = 0;
         
         // ============================================
         // FUNCIÓN PRINCIPAL DE INICIALIZACIÓN
@@ -412,7 +457,7 @@
             // Configurar luces
             setupLights();
             
-            // Crear terreno
+            // Crear terreno (más grande)
             createGround();
             
             document.getElementById('loading-text').textContent = "Creando personaje...";
@@ -426,6 +471,12 @@
             
             // Crear objetos interactivos
             createInteractiveObjects();
+            
+            // Crear obstáculos destructibles
+            createDestructibleObstacles();
+            
+            // Crear elementos recolectables
+            createCollectibles();
             
             // Configurar posición inicial de cámara
             updateCameraPosition();
@@ -466,20 +517,20 @@
             const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
             directionalLight.position.set(50, 100, 50);
             directionalLight.castShadow = true;
-            directionalLight.shadow.camera.left = -50;
-            directionalLight.shadow.camera.right = 50;
-            directionalLight.shadow.camera.top = 50;
-            directionalLight.shadow.camera.bottom = -50;
+            directionalLight.shadow.camera.left = -100;
+            directionalLight.shadow.camera.right = 100;
+            directionalLight.shadow.camera.top = 100;
+            directionalLight.shadow.camera.bottom = -100;
             directionalLight.shadow.mapSize.width = 2048;
             directionalLight.shadow.mapSize.height = 2048;
             scene.add(directionalLight);
         }
         
         // ============================================
-        // CREACIÓN DEL ENTORNO
+        // CREACIÓN DEL ENTORNO (MÁS GRANDE)
         // ============================================
         function createGround() {
-            // Crear terreno
+            // Crear terreno (más grande)
             const groundGeometry = new THREE.PlaneGeometry(
                 CONFIG.world.size, 
                 CONFIG.world.size
@@ -500,23 +551,71 @@
                 0x444444
             );
             scene.add(gridHelper);
-            
-            // Crear algunos obstáculos simples
+        }
+        
+        // ============================================
+        // CREACIÓN DE OBSTÁCULOS DESTRUCTIBLES
+        // ============================================
+        function createDestructibleObstacles() {
+            obstacles = [];
             const obstacleGeometry = new THREE.BoxGeometry(2, 2, 2);
             const obstacleMaterial = new THREE.MeshLambertMaterial({ 
                 color: 0x8B4513 
             });
             
-            for (let i = 0; i < 5; i++) {
+            // Crear más obstáculos por el área más grande
+            for (let i = 0; i < 15; i++) {
                 const obstacle = new THREE.Mesh(obstacleGeometry, obstacleMaterial);
-                obstacle.position.set(
-                    (Math.random() - 0.5) * CONFIG.world.size * 0.8,
-                    1,
-                    (Math.random() - 0.5) * CONFIG.world.size * 0.8
-                );
+                
+                // Distribuir por toda el área (evitando el centro)
+                let posX, posZ;
+                do {
+                    posX = (Math.random() - 0.5) * CONFIG.world.size * 0.9;
+                    posZ = (Math.random() - 0.5) * CONFIG.world.size * 0.9;
+                } while (Math.abs(posX) < 5 && Math.abs(posZ) < 5); // Evitar el centro
+                
+                obstacle.position.set(posX, 1, posZ);
                 obstacle.castShadow = true;
                 obstacle.receiveShadow = true;
                 scene.add(obstacle);
+                
+                obstacles.push({
+                    mesh: obstacle,
+                    health: 2, // Cada obstáculo necesita 2 golpes
+                    destroyed: false
+                });
+            }
+        }
+        
+        // ============================================
+        // CREACIÓN DE ELEMENTOS RECOLECTABLES
+        // ============================================
+        function createCollectibles() {
+            collectibles = [];
+            const collectibleGeometry = new THREE.SphereGeometry(0.5, 8, 8);
+            const collectibleMaterial = new THREE.MeshLambertMaterial({ 
+                color: 0xFFD700,
+                emissive: 0xFFD700,
+                emissiveIntensity: 0.5
+            });
+            
+            // Crear elementos recolectables
+            for (let i = 0; i < 20; i++) {
+                const collectible = new THREE.Mesh(collectibleGeometry, collectibleMaterial);
+                
+                // Distribuir por toda el área
+                const posX = (Math.random() - 0.5) * CONFIG.world.size * 0.9;
+                const posZ = (Math.random() - 0.5) * CONFIG.world.size * 0.9;
+                
+                collectible.position.set(posX, 0.5, posZ);
+                collectible.castShadow = true;
+                scene.add(collectible);
+                
+                collectibles.push({
+                    mesh: collectible,
+                    collected: false,
+                    rotationSpeed: Math.random() * 0.02 + 0.01
+                });
             }
         }
         
@@ -589,7 +688,7 @@
                     id: 1,
                     name: "Cofre del Tesoro",
                     type: "chest",
-                    position: { x: 10, y: 1, z: 0 },
+                    position: { x: 20, y: 1, z: 0 },
                     color: 0xFFD700,
                     dialog: "¡Has encontrado un cofre del tesoro! ¿Quieres abrirlo?"
                 },
@@ -597,7 +696,7 @@
                     id: 2,
                     name: "Fuente Mágica",
                     type: "fountain",
-                    position: { x: -8, y: 2, z: -8 },
+                    position: { x: -15, y: 2, z: -15 },
                     color: 0x00BFFF,
                     dialog: "El agua de esta fuente tiene propiedades curativas. ¿Beber de ella?"
                 },
@@ -605,7 +704,7 @@
                     id: 3,
                     name: "Estatua Antigua",
                     type: "statue",
-                    position: { x: 0, y: 3, z: 12 },
+                    position: { x: 0, y: 3, z: 25 },
                     color: 0x808080,
                     dialog: "Una estatua antigua con inscripciones misteriosas. ¿Examinarla?"
                 },
@@ -613,9 +712,17 @@
                     id: 4,
                     name: "Árbol Sabio",
                     type: "tree",
-                    position: { x: -15, y: 5, z: 5 },
+                    position: { x: -30, y: 5, z: 10 },
                     color: 0x228B22,
                     dialog: "El árbol susurra: 'Busca la luz en la oscuridad, viajero'"
+                },
+                {
+                    id: 5,
+                    name: "Piedra Rúnica",
+                    type: "rune",
+                    position: { x: 25, y: 2, z: -20 },
+                    color: 0x8A2BE2,
+                    dialog: "Esta piedra tiene runas antiguas que brillan misteriosamente."
                 }
             ];
             
@@ -635,6 +742,9 @@
                         break;
                     case "tree":
                         geometry = new THREE.CylinderGeometry(1, 2, 5, 8);
+                        break;
+                    case "rune":
+                        geometry = new THREE.TorusGeometry(1, 0.3, 8, 16);
                         break;
                 }
                 
@@ -876,29 +986,94 @@
                 playerVelocity.y = CONFIG.player.jumpForce;
                 isJumping = true;
                 
-                // Animación visual de salto
-                player.scale.y = 0.8;
+                // Animación visual de salto (más sutil)
+                const originalY = player.scale.y;
+                player.scale.y = 0.9;
+                
+                // Restaurar después de un tiempo
                 setTimeout(() => {
-                    player.scale.y = 1;
-                }, 200);
+                    player.scale.y = originalY;
+                }, 300);
+                
+                console.log("¡Salto realizado!");
             }
         }
         
         function attack() {
+            if (!canAttack) return;
+            
+            // Activar cooldown
+            canAttack = false;
+            
+            // Mostrar indicador de ataque
+            const indicator = document.getElementById('attack-indicator');
+            indicator.style.display = 'block';
+            indicator.style.left = (window.innerWidth/2 - 50) + 'px';
+            indicator.style.top = (window.innerHeight/2 - 50) + 'px';
+            
             // Animación de ataque
             const originalScale = { x: player.scale.x, z: player.scale.z };
             
             // Escalar para simular golpe
-            player.scale.x = 1.2;
-            player.scale.z = 1.2;
+            player.scale.x = 1.3;
+            player.scale.z = 1.3;
             
-            // Restaurar después de un tiempo
+            // Destruir obstáculos cercanos
+            destroyNearbyObstacles();
+            
+            // Ocultar indicador después de 300ms
             setTimeout(() => {
+                indicator.style.display = 'none';
                 player.scale.x = originalScale.x;
                 player.scale.z = originalScale.z;
-            }, 100);
+            }, 300);
+            
+            // Resetear cooldown después de 500ms
+            setTimeout(() => {
+                canAttack = true;
+            }, CONFIG.game.attackCooldown);
             
             console.log("¡Ataque realizado!");
+        }
+        
+        function destroyNearbyObstacles() {
+            let destroyedCount = 0;
+            
+            obstacles.forEach((obstacle, index) => {
+                if (obstacle.destroyed) return;
+                
+                const distance = player.position.distanceTo(obstacle.mesh.position);
+                
+                if (distance < CONFIG.game.attackRange) {
+                    // Reducir salud del obstáculo
+                    obstacle.health--;
+                    
+                    // Cambiar color para indicar daño
+                    obstacle.mesh.material.color.setHex(obstacle.health === 1 ? 0xFF4500 : 0x8B4513);
+                    
+                    // Si la salud llega a 0, destruir
+                    if (obstacle.health <= 0) {
+                        // Animación de destrucción
+                        obstacle.mesh.scale.set(0.1, 0.1, 0.1);
+                        obstacle.mesh.material.transparent = true;
+                        obstacle.mesh.material.opacity = 0.5;
+                        
+                        setTimeout(() => {
+                            scene.remove(obstacle.mesh);
+                            obstacle.destroyed = true;
+                        }, 300);
+                        
+                        destroyedCount++;
+                        console.log("¡Obstáculo destruido!");
+                    }
+                }
+            });
+            
+            if (destroyedCount > 0) {
+                // Añadir puntos por destruir obstáculos
+                score += destroyedCount * 5;
+                updateScore();
+            }
         }
         
         function interact() {
@@ -921,6 +1096,41 @@
             } else {
                 document.getElementById('interact-target').textContent = "Ninguno";
             }
+        }
+        
+        // ============================================
+        // RECOLECCIÓN DE ELEMENTOS
+        // ============================================
+        function checkCollectibles() {
+            collectibles.forEach((collectible, index) => {
+                if (collectible.collected) return;
+                
+                const distance = player.position.distanceTo(collectible.mesh.position);
+                
+                if (distance < CONFIG.player.radius + 0.5) {
+                    // Recolectar elemento
+                    collectible.collected = true;
+                    
+                    // Animación de recolección
+                    collectible.mesh.scale.set(0.1, 0.1, 0.1);
+                    collectible.mesh.material.transparent = true;
+                    collectible.mesh.material.opacity = 0.5;
+                    
+                    setTimeout(() => {
+                        scene.remove(collectible.mesh);
+                    }, 300);
+                    
+                    // Aumentar puntaje
+                    score += CONFIG.game.collectiblePoints;
+                    updateScore();
+                    
+                    console.log("¡Elemento recolectado! +" + CONFIG.game.collectiblePoints + " puntos");
+                }
+            });
+        }
+        
+        function updateScore() {
+            document.getElementById('score').textContent = score;
         }
         
         // ============================================
@@ -986,13 +1196,16 @@
             player.position.x = Math.max(-halfSize, Math.min(halfSize, player.position.x));
             player.position.z = Math.max(-halfSize, Math.min(halfSize, player.position.z));
             
-            // Verificar colisión con el suelo
+            // Verificar colisión con el suelo (CORREGIDO)
             const groundLevel = CONFIG.player.height / 2;
             if (player.position.y <= groundLevel) {
                 player.position.y = groundLevel;
                 playerVelocity.y = 0;
                 isJumping = false;
             }
+            
+            // Verificar recolección de elementos
+            checkCollectibles();
             
             // Actualizar UI
             document.getElementById('health').textContent = Math.floor(100);
@@ -1017,7 +1230,16 @@
             
             // Rotar objetos interactivos
             interactiveObjects.forEach(obj => {
-                obj.mesh.rotation.y += 0.01;
+                obj.mesh.rotation.y += 0.005;
+            });
+            
+            // Rotar elementos recolectables
+            collectibles.forEach(collectible => {
+                if (!collectible.collected) {
+                    collectible.mesh.rotation.y += collectible.rotationSpeed;
+                    // Animación de flotación
+                    collectible.mesh.position.y = 0.5 + Math.sin(now * 0.001) * 0.2;
+                }
             });
             
             // Renderizar escena
